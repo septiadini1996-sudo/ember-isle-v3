@@ -201,6 +201,27 @@ export function pilotInput(state, pilot) {
       if (fireD > 3.2) { steer(state, input, state.fire.x + 1.5, state.fire.z + 1.5, 1.2); return input; }
       input.feed = true; pilot.wait = 0.2; return input;
     }
+    // The last night only: a stalker crosses the old 3.2 m reaction
+    // window in a fifth of a second, faster than a turn — so meet every
+    // committed charger at full spear reach (4.7 m by the watch perch)
+    // while it is still beyond slam range, and thrust inside the cone.
+    // Scoped to day 12+: the first eleven nights play exactly as before.
+    if (state.day >= 12 && weaponHeld(state)) {
+      let charger = null, chargerD = Infinity;
+      for (const c of state.creatures) {
+        if (c.fleeing || c.attached || c.hp <= 0) continue;
+        if (c.state !== 'charge') continue;
+        const d = Math.hypot(c.x - p.x, c.z - p.z);
+        if (d < chargerD) { charger = c; chargerD = d; }
+      }
+      if (charger && chargerD < 9) {
+        const diff = wrapAngle(Math.atan2(charger.x - p.x, charger.z - p.z) - p.angle);
+        if (chargerD <= 4.7 && Math.abs(diff) <= 1.0) { input.thrust = true; return input; }
+        if (diff > 0.12) input.left = true;
+        else if (diff < -0.12) input.right = true;
+        return input;
+      }
+    }
     let threat = null, threatD = Infinity;
     for (const c of state.creatures) {
       if (c.fleeing || c.attached) continue;

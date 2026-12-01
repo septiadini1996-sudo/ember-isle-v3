@@ -3,7 +3,7 @@
 // is built once from the seeded world (tinted by its eight zones); nodes,
 // structures, creatures, the night lords, the walking front, the player, fire
 // and the rescue ship are rebuilt every frame from the live simulation state.
-import { WORLD, PALETTE } from './config.js';
+import { WORLD, PALETTE, NIGHTS, ECLIPSE } from './config.js';
 import { zoneAt } from './world.js';
 import { mulberry32 } from './random.js';
 
@@ -463,6 +463,14 @@ export class Renderer {
     const smokeMesh = new Mesh();
     const sunCol = sky.night ? [0.9, 0.92, 1.0] : [1.0, 0.85, 0.45];
     dyn.fan(sky.sunPos[0], sky.sunPos[1], sky.sunPos[2], 7, right, up, sunCol, sunCol, 1);
+    if (sky.night && state.phase === 'night' && (NIGHTS[Math.min(state.day, 12) - 1] || {}).eclipse) {
+      // The Ember Eclipse in the sky itself: a dark disc across the moon,
+      // offset so a crescent of moonlight survives at its rim.
+      const ex = sky.sunPos[0] + right[0] * 2.4 + up[0] * 1.8;
+      const ey = sky.sunPos[1] + right[1] * 2.4 + up[1] * 1.8;
+      const ez = sky.sunPos[2] + right[2] * 2.4 + up[2] * 1.8;
+      dyn.fan(ex, ey, ez, 6.4, right, up, [0.02, 0.03, 0.07], [0.38, 0.42, 0.6], 0.4);
+    }
     if (sky.night) {
       for (const s of this.stars) dyn.billboard(s[0], s[1], s[2], s[3], right, up, [0.9, 0.92, 1.0], 0.9);
     }
@@ -515,6 +523,10 @@ export class Renderer {
   structures(state, dyn, trans, smokeMesh, right, up, sky) {
     const t = state.time;
     const flick = 1 + Math.sin(t * 7.3) * 0.12 + Math.sin(t * 13.1) * 0.07;
+    // Under the Ember Eclipse every lesser light burns small — its glow
+    // shrinks with its true radius — while the beacon's glow stands full.
+    const tonightTable = NIGHTS[Math.min(state.day, 12) - 1];
+    const lm = state.phase === 'night' && tonightTable && tonightTable.eclipse ? ECLIPSE.lightMult : 1;
     if (state.fire.lit) {
       const f = state.fire;
       const fy = state.world.heightAt(f.x, f.z);
@@ -526,7 +538,7 @@ export class Renderer {
       dyn.box(f.x, fy + 0.35, f.z, 1.5, 0.25, 0.3, [0.45, 0.3, 0.16], 1.9);
       dyn.cone(f.x, fy + 0.4, f.z, 0.75, 1.7 * flick, [1.0, 0.45, 0.08], 7, 1);
       dyn.cone(f.x, fy + 0.6, f.z, 0.4, 1.2 * flick, [1.0, 0.8, 0.25], 6, 1);
-      trans.fan(f.x, fy + 1.6, f.z, 2.8 * flick, right, up, [1.0, 0.5, 0.1], [0, 0, 0], 1);
+      trans.fan(f.x, fy + 1.6, f.z, 2.8 * flick * lm, right, up, [1.0, 0.5, 0.1], [0, 0, 0], 1);
     }
     if (state.beacon.stage >= 1) {
       const b = state.beacon;
@@ -595,7 +607,7 @@ export class Renderer {
       const y = state.world.heightAt(post.x, post.z);
       dyn.cyl(post.x, y, post.z, 0.07, 2.3, [0.4, 0.28, 0.16], 5);
       dyn.box(post.x, y + 2.3, post.z, 0.3, 0.36, 0.3, [1.0, 0.72, 0.28], 0, 0.9);
-      trans.fan(post.x, y + 2.3, post.z, 1.6, right, up, [1.0, 0.65, 0.2], [0, 0, 0], 0.7);
+      trans.fan(post.x, y + 2.3, post.z, 1.6 * lm, right, up, [1.0, 0.65, 0.2], [0, 0, 0], 0.7);
     }
     // The decoy pyre: a false campfire with a sign over it.
     if (state.decoy) {
@@ -607,7 +619,7 @@ export class Renderer {
       dyn.box(d.x, y + 1.9, d.z + 1.1, 0.8, 0.5, 0.06, [0.85, 0.76, 0.54], 0);
       if (d.fuel > 0) {
         dyn.cone(d.x, y + 0.35, d.z, 0.6, 1.4 * flick, [1.0, 0.45, 0.08], 7, 1);
-        trans.fan(d.x, y + 1.3, d.z, 2.2, right, up, [1.0, 0.5, 0.1], [0, 0, 0], 0.9);
+        trans.fan(d.x, y + 1.3, d.z, 2.2 * lm, right, up, [1.0, 0.5, 0.1], [0, 0, 0], 0.9);
       }
     }
     // The way cache's little fire.
@@ -615,7 +627,7 @@ export class Renderer {
       const cf = state.cacheFire;
       const y = state.world.heightAt(cf.x, cf.z);
       dyn.cone(cf.x, y + 0.1, cf.z, 0.45, 1.0 * flick, [1.0, 0.45, 0.08], 6, 1);
-      trans.fan(cf.x, y + 0.9, cf.z, 1.7, right, up, [1.0, 0.5, 0.1], [0, 0, 0], 0.8);
+      trans.fan(cf.x, y + 0.9, cf.z, 1.7 * lm, right, up, [1.0, 0.5, 0.1], [0, 0, 0], 0.8);
     }
     for (const s of state.snares) {
       if (!s.armed) continue;
@@ -694,11 +706,14 @@ export class Renderer {
     dyn.box(p.x + 0.42, y + 1.1, p.z, 0.16, 0.6, 0.2, [0.85, 0.65, 0.45], a);
     dyn.box(p.x, y + 1.75, p.z, 0.42, 0.4, 0.4, [0.85, 0.65, 0.45], a);
     dyn.cone(p.x, y + 1.95, p.z, 0.55, 0.35, [0.85, 0.72, 0.4], 8);
+    // Carried lights burn small under the eclipse too (see structures()).
+    const tonightTable = NIGHTS[Math.min(state.day, 12) - 1];
+    const lm = state.phase === 'night' && tonightTable && tonightTable.eclipse ? ECLIPSE.lightMult : 1;
     if (p.torch) {
       const hx = p.x + Math.sin(a) * 0.5, hz = p.z + Math.cos(a) * 0.5;
       dyn.cyl(hx, y + 1.0, hz, 0.05, 0.7, [0.4, 0.27, 0.15], 5);
       dyn.cone(hx, y + 1.7, hz, 0.22, 0.55, [1.0, 0.55, 0.12], 6, 1);
-      trans.fan(hx, y + 2.0, hz, 1.2, right, up, [1.0, 0.55, 0.12], [0, 0, 0], 1);
+      trans.fan(hx, y + 2.0, hz, 1.2 * lm, right, up, [1.0, 0.55, 0.12], [0, 0, 0], 1);
     }
     if (p.spear || p.emberspear || p.dagger) {
       const hx = p.x - Math.sin(a) * 0.5, hz = p.z - Math.cos(a) * 0.5;
@@ -714,7 +729,7 @@ export class Renderer {
       const hx = p.x + Math.sin(a) * 0.55, hz = p.z + Math.cos(a) * 0.55;
       dyn.box(hx, y + 1.15, hz, 0.26, 0.34, 0.26, [0.3, 0.26, 0.2], a);
       dyn.box(hx, y + 1.15, hz, 0.19, 0.24, 0.19, [1.0, 0.75, 0.3], a, 1);
-      trans.fan(hx, y + 1.3, hz, 1.7, right, up, [1.0, 0.7, 0.25], [0, 0, 0], 0.8);
+      trans.fan(hx, y + 1.3, hz, 1.7 * lm, right, up, [1.0, 0.7, 0.25], [0, 0, 0], 0.8);
     }
     if (p.hidepack) {
       dyn.box(p.x, y + 1.1, p.z - Math.cos(a) * 0.3, 0.5, 0.6, 0.22, [0.45, 0.32, 0.20], a);

@@ -5,7 +5,7 @@
 import {
   WORLD, CLOCK, PLAYER, STATS, GATHER, RECIPES, BEACON_COSTS, BEACON, CRAFT,
   WEATHER, NIGHTS, CREATURES, LORDS, LORD_BY_NIGHT, FEATS, BOONS, FOODS,
-  MATERIAL_IDS, FRONT, frontSpeed, SCORE, SEED,
+  MATERIAL_IDS, FRONT, frontSpeed, ECLIPSE, SCORE, SEED,
 } from './config.js';
 import { makeWorld, zoneAt } from './world.js';
 import { mulberry32 } from './random.js';
@@ -57,7 +57,7 @@ export function createGame(seed = SEED) {
     stats: {
       bites: 0, charges: 0, steals: 0, dives: 0, thrusts: 0, snareCatches: 0,
       treesFelled: 0, rocksCracked: 0, foodsCooked: 0, medicinesUsed: 0,
-      stormSurvived: false,
+      stormSurvived: false, eclipseSurvived: false,
     },
   };
 }
@@ -87,17 +87,35 @@ export function distToFire(state) {
 export function beaconLit(state) { return state.beacon.stage > 0 && state.beacon.fuel > 0; }
 export function hasBoon(state, id) { return state.boons.includes(id); }
 
+// ---- the Ember Eclipse -----------------------------------------------------
+// Night 10's own weather: the NIGHTS table flags it, and every system the
+// eclipse touches reads these helpers — never a hard-coded night number.
+export function eclipseTonight(state) {
+  const t = NIGHTS[Math.min(state.day, 12) - 1];
+  return !!(t && t.eclipse);
+}
+export function eclipseNow(state) {
+  return state.phase === 'night' && eclipseTonight(state);
+}
+// How fast the pack runs right now: ×1.5 under the eclipse, else 1.
+export function packSpeedMult(state) {
+  return eclipseNow(state) ? ECLIPSE.packMult : 1;
+}
+
 // ---- light ---------------------------------------------------------------
 // Every light source in the world: {x, z, r}. Standing inside any radius
 // means the night front cannot make that ground deep dark, and the big
-// radii (fire, beacon) also warm.
+// radii (fire, beacon) also warm. Under the Ember Eclipse every lesser
+// light burns small — its radius halves — while the beacon's light,
+// alone, is untouched: that night it is the one true light.
 export function lightSources(state) {
   const out = [];
-  if (state.fire.lit) out.push({ x: state.fire.x, z: state.fire.z, r: CRAFT.fireWarmRadius, warm: true });
-  if (state.cacheFire && state.cacheFire.lit) out.push({ x: state.cacheFire.x, z: state.cacheFire.z, r: 7, warm: true });
+  const lm = eclipseNow(state) ? ECLIPSE.lightMult : 1;
+  if (state.fire.lit) out.push({ x: state.fire.x, z: state.fire.z, r: CRAFT.fireWarmRadius * lm, warm: true });
+  if (state.cacheFire && state.cacheFire.lit) out.push({ x: state.cacheFire.x, z: state.cacheFire.z, r: 7 * lm, warm: true });
   if (beaconLit(state)) out.push({ x: state.beacon.x, z: state.beacon.z, r: BEACON.warmRadiusBase + state.beacon.stage, warm: true });
-  if (state.decoy && state.decoy.fuel > 0) out.push({ x: state.decoy.x, z: state.decoy.z, r: 8, warm: false });
-  for (const post of state.posts) out.push({ x: post.x, z: post.z, r: 7, warm: true });
+  if (state.decoy && state.decoy.fuel > 0) out.push({ x: state.decoy.x, z: state.decoy.z, r: 8 * lm, warm: false });
+  for (const post of state.posts) out.push({ x: post.x, z: post.z, r: 7 * lm, warm: true });
   return out;
 }
 export function inLight(state, x, z, warmOnly = false) {
@@ -118,7 +136,7 @@ export function deepDark(state, x, z) {
   if (state.phase !== 'night') return false;
   if (x >= state.front.x) return false;
   if (inLight(state, x, z)) return false;
-  if (state.player.lantern && Math.hypot(x - state.player.x, z - state.player.z) < CRAFT.lanternRadius) return false;
+  if (state.player.lantern && Math.hypot(x - state.player.x, z - state.player.z) < CRAFT.lanternRadius * (eclipseNow(state) ? ECLIPSE.lightMult : 1)) return false;
   return true;
 }
 export function playerDeepDark(state) {
@@ -156,7 +174,8 @@ export function warmthSecondsToZero(state) {
 // The front's story for the HUD: where it is, how fast it walks, and when
 // it reaches the camp fire.
 export function frontInfo(state) {
-  const speed = state.phase === 'night' ? state.front.speed : frontSpeed(Math.min(state.day, 12));
+  const speed = state.phase === 'night' ? state.front.speed
+    : frontSpeed(Math.min(state.day, 12)) * (eclipseTonight(state) ? ECLIPSE.frontMult : 1);
   const toCamp = state.fire.x - state.front.x;
   return {
     x: state.front.x, speed,
@@ -613,6 +632,7 @@ export function checkFeats(state) {
   if (state.nightsSurvived >= 12) unlockFeat(state, 'nights12');
   if (packKinds(state) >= 12) unlockFeat(state, 'fullpack');
   if (s.stormSurvived) unlockFeat(state, 'stormrider');
+  if (s.eclipseSurvived) unlockFeat(state, 'eclipsewatcher');
   void p;
 }
 
@@ -697,6 +717,11 @@ function creatureBold(state, c) {
 function stepCreature(state, c, dt) {
   const p = state.player;
   const cfg = CREATURES[c.type];
+  // Every step a creature takes goes through mv: under the Ember Eclipse
+  // the whole pack runs ×1.5 fast. (Night lords keep their own pace —
+  // stepLord calls moveToward directly.)
+  const spd = packSpeedMult(state);
+  const mv = (cc, tx, tz, speed, dtt) => moveToward(cc, tx, tz, speed * spd, dtt);
   c.stateT += dt;
   if (c.cooldown > 0) c.cooldown -= dt;
   const dPlayer = Math.hypot(c.x - p.x, c.z - p.z);
@@ -714,7 +739,7 @@ function stepCreature(state, c, dt) {
       }
     }
     if (c.attached) { c.attached = false; p.leeches = Math.max(0, p.leeches - 1); }
-    moveToward(c, c.x + (c.x - p.x), c.z + (c.z - p.z), cfg.speed * 1.2, dt);
+    mv(c, c.x + (c.x - p.x), c.z + (c.z - p.z), cfg.speed * 1.2, dt);
     if (Math.hypot(c.x - p.x, c.z - p.z) > 60) c.hp = 0; // gone
     return;
   }
@@ -739,7 +764,7 @@ function stepCreature(state, c, dt) {
   if (state.saltCircle && ['crab', 'scorpion', 'leech', 'viper', 'toad'].includes(c.type)) {
     if (dFire < 11 && !c.fleeing) {
       c.state = cfg.intent ? c.state : c.state;
-      moveToward(c, c.x + (c.x - state.fire.x), c.z + (c.z - state.fire.z), cfg.speed, dt);
+      mv(c, c.x + (c.x - state.fire.x), c.z + (c.z - state.fire.z), cfg.speed, dt);
       return;
     }
   }
@@ -777,7 +802,7 @@ function stepCreature(state, c, dt) {
     }
   }
 
-  const fleeOut = () => moveToward(c, c.x + (c.x - p.x), c.z + (c.z - p.z), cfg.speed, dt);
+  const fleeOut = () => mv(c, c.x + (c.x - p.x), c.z + (c.z - p.z), cfg.speed, dt);
   if (c.fleeing) { fleeOut(); return; }
 
   if (c.type === 'wolf') {
@@ -793,7 +818,7 @@ function stepCreature(state, c, dt) {
     }
     if (bold && state.time > state.firstChargeHeld && (fireLow || dPlayer > CRAFT.fireWarmRadius + 4)) {
       c.state = 'charge';
-      moveToward(c, p.x, p.z, speed, dt);
+      mv(c, p.x, p.z, speed, dt);
     } else if (dFire < CRAFT.fireWolfRadius + 1.5) {
       c.state = 'prowl';
       const a = Math.atan2(c.z - state.fire.z, c.x - state.fire.x) + dt * 0.25;
@@ -802,7 +827,7 @@ function stepCreature(state, c, dt) {
       c.z = state.fire.z + Math.sin(a) * r;
     } else {
       c.state = 'circle';
-      moveToward(c, state.fire.x, state.fire.z, speed * 0.6, dt);
+      mv(c, state.fire.x, state.fire.z, speed * 0.6, dt);
     }
     return;
   }
@@ -821,7 +846,7 @@ function stepCreature(state, c, dt) {
     }
     if (bold && dPlayer < 8) {
       c.state = 'charge';
-      moveToward(c, p.x, p.z, cfg.speed, dt);
+      mv(c, p.x, p.z, cfg.speed, dt);
     } else {
       c.state = 'graze';
       if (c.stateT > 2) {
@@ -829,7 +854,7 @@ function stepCreature(state, c, dt) {
         c.gx = c.x + (state.rng() - 0.5) * 6;
         c.gz = c.z + (state.rng() - 0.5) * 6;
       }
-      if (c.gx !== undefined) moveToward(c, c.gx, c.gz, 1.2, dt);
+      if (c.gx !== undefined) mv(c, c.gx, c.gz, 1.2, dt);
     }
     return;
   }
@@ -853,7 +878,7 @@ function stepCreature(state, c, dt) {
       return;
     }
     c.state = 'scuttle';
-    moveToward(c, p.x, p.z, cfg.speed, dt);
+    mv(c, p.x, p.z, cfg.speed, dt);
     return;
   }
 
@@ -861,7 +886,7 @@ function stepCreature(state, c, dt) {
     const bell = state.structures.find((s) => s.id === 'bellpost');
     const bellSafe = bell && Math.hypot(p.x - bell.x, p.z - bell.z) < 12;
     if (c.state === 'dive' || c.state === 'swoop') {
-      moveToward(c, p.x, p.z, cfg.speed * 1.4, dt);
+      mv(c, p.x, p.z, cfg.speed * 1.4, dt);
       c.y = Math.max(1.2, c.y - 7 * dt);
       if (dPlayer < cfg.attackRange && c.cooldown <= 0) {
         c.cooldown = cfg.attackCooldown;
@@ -893,7 +918,7 @@ function stepCreature(state, c, dt) {
     // Hit-and-run: bite, then flee out to 15 m and come again. A carried
     // light keeps it honest: it will not close on a torch or lantern.
     if (c.state === 'run') {
-      moveToward(c, c.x + (c.x - p.x), c.z + (c.z - p.z), cfg.speed, dt);
+      mv(c, c.x + (c.x - p.x), c.z + (c.z - p.z), cfg.speed, dt);
       if (dPlayer > 15) c.state = 'stalk';
       return;
     }
@@ -907,7 +932,7 @@ function stepCreature(state, c, dt) {
     }
     const lit = p.torch || p.lantern;
     if (lit && dPlayer < 5) { c.state = 'stalk'; return; }
-    if (bold) { c.state = 'stalk'; moveToward(c, p.x, p.z, cfg.speed, dt); }
+    if (bold) { c.state = 'stalk'; mv(c, p.x, p.z, cfg.speed, dt); }
     return;
   }
 
@@ -934,7 +959,7 @@ function stepCreature(state, c, dt) {
       return;
     }
     c.state = 'sit';
-    if (dPlayer > 10) moveToward(c, p.x, p.z, cfg.speed, dt);
+    if (dPlayer > 10) mv(c, p.x, p.z, cfg.speed, dt);
     return;
   }
 
@@ -952,7 +977,7 @@ function stepCreature(state, c, dt) {
       return;
     }
     c.state = 'charge';
-    moveToward(c, p.x, p.z, cfg.speed, dt);
+    mv(c, p.x, p.z, cfg.speed, dt);
     return;
   }
 
@@ -972,7 +997,7 @@ function stepCreature(state, c, dt) {
     const backTurned = diff < 1.0; // the lynx is behind the player's facing
     if (bold && dPlayer < 13 && (backTurned || p.hunger < 30) && state.time > state.firstChargeHeld) {
       c.state = 'charge';
-      moveToward(c, p.x, p.z, cfg.speed, dt);
+      mv(c, p.x, p.z, cfg.speed, dt);
     } else {
       c.state = 'stalk';
       // Hold a 12 m ring round the player.
@@ -997,7 +1022,7 @@ function stepCreature(state, c, dt) {
       return;
     }
     c.state = 'creep';
-    moveToward(c, p.x, p.z, cfg.speed, dt);
+    mv(c, p.x, p.z, cfg.speed, dt);
     return;
   }
 
@@ -1017,7 +1042,7 @@ function stepCreature(state, c, dt) {
     c.state = 'burrow';
     return;
   }
-  moveToward(c, p.x, p.z, cfg.speed, dt);
+  mv(c, p.x, p.z, cfg.speed, dt);
 }
 
 // ---- night lords -----------------------------------------------------------
@@ -1152,16 +1177,18 @@ function startNight(state) {
   state.weather = table.weather;
   state.coldClock = 0;
   state.front.x = FRONT.startX;
-  state.front.speed = frontSpeed(Math.min(state.day, 12));
+  state.front.speed = frontSpeed(Math.min(state.day, 12)) * (table.eclipse ? ECLIPSE.frontMult : 1);
   state.firstChargeHeld = state.time + (stationBuilt(state, 'bellpost') ? 10 : 0);
   spawnNightCreatures(state);
   if (table.lord) spawnLord(state, table.lord);
   const w = WEATHER[state.weather];
-  state.banner = state.weather === 'clear'
-    ? `NIGHT ${state.day} OF 12 — CLEAR SKIES, THE DARK WALKS`
-    : state.weather === 'rain'
-      ? `NIGHT ${state.day} OF 12 — RAIN: FIRE BURNS ×1.6, WARMTH FALLS ×1.5`
-      : `NIGHT ${state.day} OF 12 — STORM: FIRE BURNS ×2.5, WARMTH FALLS ×2.0`;
+  state.banner = table.eclipse
+    ? ECLIPSE.banner
+    : state.weather === 'clear'
+      ? `NIGHT ${state.day} OF 12 — CLEAR SKIES, THE DARK WALKS`
+      : state.weather === 'rain'
+        ? `NIGHT ${state.day} OF 12 — RAIN: FIRE BURNS ×1.6, WARMTH FALLS ×1.5`
+        : `NIGHT ${state.day} OF 12 — STORM: FIRE BURNS ×2.5, WARMTH FALLS ×2.0`;
   state.bannerT = 5;
   log(state, `Dusk — night ${state.day} of 12, weather ${w.name}, the front walks at ${state.front.speed.toFixed(1)} m/s`, 'warn');
 }
@@ -1173,6 +1200,7 @@ function startDay(state) {
   state.score += SCORE.perNight;
   const lastNight = NIGHTS[Math.min(state.day, 12) - 1];
   if (lastNight && lastNight.weather === 'storm') state.stats.stormSurvived = true;
+  if (lastNight && lastNight.eclipse) state.stats.eclipseSurvived = true;
   state.creatures = state.creatures.filter((c) => c.hp > 0 && Math.hypot(c.x - state.player.x, c.z - state.player.z) < 60);
   state.lord = null;
   state.patches = [];
@@ -1295,18 +1323,22 @@ export function stepGame(state, input, dt) {
   if (input.use) { const r = useItem(state, input.use); if (r) state.toast = r; }
   if (input.craft) { const r = craft(state, input.craft); state.toast = r.ok ? `${r.made} BUILT` : r.why; }
 
-  // The front walks.
+  // The front walks. Under the Ember Eclipse the dark is held back:
+  // the front creeps at half speed all night.
   if (state.phase === 'night') {
     let sp = frontSpeed(Math.min(state.day, 12));
     if (state.lord && state.lord.type === 'king' && !state.lord.done) sp *= 1.5;
+    if (eclipseNow(state)) sp *= ECLIPSE.frontMult;
     state.front.speed = sp;
     state.front.x = Math.min(FRONT.endX, state.front.x + sp * dt);
   }
 
-  // Fire burns; the Mother makes it burn double.
+  // Fire burns; the Mother makes it burn double, and under the eclipse
+  // the small flame is a hungry one — the campfire eats ×1.5 fuel.
   const motherDrain = state.lord && state.lord.type === 'mother' && !state.lord.done && !state.lord.answered ? 2 : 1;
+  const eclipseBurn = eclipseNow(state) ? ECLIPSE.fireBurnMult : 1;
   if (state.fire.lit) {
-    state.fire.fuel -= weatherNow(state).fireBurn * motherDrain * dt;
+    state.fire.fuel -= weatherNow(state).fireBurn * motherDrain * eclipseBurn * dt;
     if (state.fire.fuel <= 0) {
       state.fire.fuel = 0;
       state.fire.lit = false;
@@ -1415,16 +1447,19 @@ export function forecast(state) {
   const table = NIGHTS[night - 1];
   const w = WEATHER[table.weather];
   const total = Object.values(table.counts).reduce((a, b) => a + b, 0);
-  const needSeconds = CLOCK.nightSeconds * w.fireBurn;
+  // On the eclipse night the hungry fire burns ×1.5 all night, and the
+  // held-back front walks at half speed — the forecast says both.
+  const needSeconds = CLOCK.nightSeconds * w.fireBurn * (table.eclipse ? ECLIPSE.fireBurnMult : 1);
   const needWood = Math.ceil(needSeconds / CRAFT.fireFuelPerWood);
   return {
     night, weather: w.name, counts: table.counts, total,
     lord: table.lord ? LORDS[table.lord] : null,
+    eclipse: !!table.eclipse,
     needWood, needSeconds: Math.round(needSeconds),
-    frontSpeed: frontSpeed(night),
+    frontSpeed: frontSpeed(night) * (table.eclipse ? ECLIPSE.frontMult : 1),
   };
 }
 
 export function proofStrip() {
-  return `12 NIGHTS · 4 NIGHT LORDS · ${Object.keys(CREATURES).length} CREATURES · 40 RECIPES · 20 STRUCTURES · 18 MATERIALS · 24 FEATS · 18 DAWN BOONS · BEACON IN 5 STAGES · ${WORLD.trees + WORLD.rocks + WORLD.emberrocks + WORLD.bushes + WORLD.reeds + WORLD.saltpans + WORLD.shrooms + WORLD.sandmounds} HARVEST NODES · 8 ZONES, 1 ISLAND`;
+  return `12 NIGHTS · 4 NIGHT LORDS · ${Object.keys(CREATURES).length} CREATURES · 40 RECIPES · 20 STRUCTURES · 18 MATERIALS · ${FEATS.length} FEATS · 18 DAWN BOONS · BEACON IN 5 STAGES · ${WORLD.trees + WORLD.rocks + WORLD.emberrocks + WORLD.bushes + WORLD.reeds + WORLD.saltpans + WORLD.shrooms + WORLD.sandmounds} HARVEST NODES · 8 ZONES, 1 ISLAND`;
 }

@@ -3,7 +3,7 @@
 // shows a game tuned on purpose, not by accident. Every number the dossier,
 // the title or the README advertises is read from here, never from memory:
 // 12 nights, 4 night lords, 8 zones, 12 creatures, 40 recipes, 20 structures,
-// 18 materials, 24 feats, 18 dawn boons, a beacon in 5 stages, 192 harvest
+// 18 materials, 25 feats, 18 dawn boons, a beacon in 5 stages, 192 harvest
 // nodes, seed 7 — and the night front, which walks the island every night.
 export const SEED = 7;
 
@@ -70,6 +70,22 @@ export const FRONT = {
   twilightWarmthMult: 0.4,
 };
 export function frontSpeed(night) { return FRONT.baseSpeed + FRONT.perNight * night; }
+
+// THE EMBER ECLIPSE — our own event, night 10 only. The eclipsed moon
+// holds the dark back but starves every lesser flame: the night front
+// walks at HALF speed, every light except the beacon's burns small
+// (radius halved — the beacon becomes the one true light), the pack
+// runs ×1.5 fast, and the campfire eats its fuel ×1.5 fast: a small
+// light is a hungry fire. The dial, the dusk banner, the forecast and
+// the campaign ledger all name the night for what it is.
+export const ECLIPSE = {
+  night: 10,
+  frontMult: 0.5,
+  lightMult: 0.5,
+  packMult: 1.5,
+  fireBurnMult: 1.5,
+  banner: 'THE EMBER ECLIPSE — FIRES BURN SMALL · THE PACK RUNS FAST · THE BEACON HOLDS',
+};
 
 export const PLAYER = {
   walkSpeed: 6.2,
@@ -368,7 +384,7 @@ export const NIGHTS = [
   { weather: 'rain', counts: { wolf: 6, boar: 2, stalker: 1, scorpion: 2 } },
   { weather: 'storm', counts: { wolf: 7, hound: 3, lynx: 2, leech: 2 } },
   { weather: 'clear', counts: { wolf: 7, boar: 3, hawk: 2, stalker: 2 }, lord: 'pilgrim' },
-  { weather: 'rain', counts: { wolf: 8, hound: 3, bat: 3, viper: 3 } },
+  { weather: 'rain', counts: { wolf: 8, hound: 3, bat: 3, viper: 3 }, eclipse: true },
   { weather: 'storm', counts: { wolf: 9, boar: 3, stalker: 2, lynx: 3 } },
   { weather: 'clear', counts: { wolf: 10, boar: 4, hawk: 3, stalker: 3 }, lord: 'king' },
 ];
@@ -378,7 +394,7 @@ export function nightThreat(night) {
   return Object.values(n.counts).reduce((a, b) => a + b, 0) + (n.lord ? 5 : 0);
 }
 
-// 24 feats: tracked achievements with real counters in the simulation.
+// 25 feats: tracked achievements with real counters in the simulation.
 // The campaign frame prints the grid; the sim unlocks each the moment its
 // counter crosses.
 export const FEATS = [
@@ -406,6 +422,7 @@ export const FEATS = [
   { id: 'nights12', name: 'TWELVE NIGHTS', hint: 'SURVIVE ALL 12 NIGHTS' },
   { id: 'fullpack', name: 'FULL PACK', hint: 'HOLD 12 MATERIAL KINDS AT ONCE' },
   { id: 'stormrider', name: 'STORM RIDER', hint: 'SURVIVE A STORM NIGHT' },
+  { id: 'eclipsewatcher', name: 'ECLIPSE WATCHER', hint: 'OUTLAST THE EMBER ECLIPSE' },
 ];
 
 // 18 dawn boons: at every dawn the game offers 3 from the pool and the

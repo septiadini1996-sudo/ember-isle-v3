@@ -87,6 +87,10 @@
   #dial-hand { position: absolute; left: 50%; top: 50%; width: 3px; height: 44px; background: var(--gold-soft);
                transform-origin: 50% 0; border-radius: 2px; }
   #dial-icon { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 24px; }
+  /* The Ember Eclipse: a dark disc over the moon, shown all of night 10. */
+  #dial-eclipse { position: absolute; left: 50%; top: 50%; width: 25px; height: 25px; border-radius: 50%;
+                  background: #05070f; transform: translate(-34%, -66%); display: none;
+                  box-shadow: 0 0 0 2px rgba(245, 185, 33, 0.55), 0 0 9px 3px rgba(5, 7, 15, 0.9); }
   #dial-label { font-size: 15px; margin-top: 7px; }
   #dial-sub { font-size: 10.5px; font-weight: 800; color: var(--red); letter-spacing: 0.5px; min-height: 13px; }
 
@@ -243,7 +247,7 @@
     </div>
 
     <div class="panel" id="dial-wrap">
-      <div id="dial"><div id="dial-hand"></div><div id="dial-icon">☀</div></div>
+      <div id="dial"><div id="dial-hand"></div><div id="dial-icon">☀</div><div id="dial-eclipse"></div></div>
       <div class="display" id="dial-label">DAY 1 OF 12</div>
       <div id="dial-sub"></div>
     </div>

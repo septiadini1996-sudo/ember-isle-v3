@@ -4,12 +4,12 @@
 // simulation state or the static design tables it runs on.
 import {
   CLOCK, PLAYER, RECIPES, BEACON_COSTS, CREATURES, WEATHER, NIGHTS, LORDS,
-  FEATS, BOONS, ZONES, MATERIALS, CRAFT, frontSpeed,
+  FEATS, BOONS, ZONES, MATERIALS, CRAFT, ECLIPSE, frontSpeed,
 } from './config.js';
 import {
   clockString, phaseSecondsLeft, forecast, frontInfo, proofStrip, packCount,
   packKinds, canCraft, gradeFor, lordStepIndex, nearWarmth, playerDeepDark,
-  warmthSecondsToZero, beaconLit,
+  warmthSecondsToZero, beaconLit, eclipseNow, packSpeedMult,
 } from './sim.js';
 
 const $ = (id) => document.getElementById(id);
@@ -203,10 +203,12 @@ export function updateHUD(state, renderer) {
     parts.push(`DAWN IN ${fmtTime(phaseSecondsLeft(state))}`);
     setHTML('front-sub', parts.join(' · ').replace('YOU ARE IN THE DEEP DARK', '<span class="danger">YOU ARE IN THE DEEP DARK</span>'));
   } else {
+    const tonightTable = NIGHTS[Math.min(state.day, 12) - 1];
+    const tonightSpeed = frontSpeed(Math.min(state.day, 12)) * (tonightTable.eclipse ? ECLIPSE.frontMult : 1);
     setText('front-title', state.rescued ? 'THE SHIP TURNS TOWARD YOUR SMOKE' : 'SURVIVE TWELVE NIGHTS');
     setText('front-sub', state.rescued
       ? `BEACON STAGE ${state.beacon.stage} OF 5 · LIT AT THE LAST DAWN · GRADE ${gradeFor(state).grade}`
-      : `RAISE THE BEACON TO STAGE 5 · TONIGHT THE FRONT WALKS AT ${frontSpeed(Math.min(state.day, 12)).toFixed(1)} M/S · DUSK IN ${fmtTime(phaseSecondsLeft(state))}`);
+      : `RAISE THE BEACON TO STAGE 5 · TONIGHT THE FRONT WALKS AT ${tonightSpeed.toFixed(1)} M/S${tonightTable.eclipse ? ' — THE ECLIPSE HOLDS IT BACK' : ''} · DUSK IN ${fmtTime(phaseSecondsLeft(state))}`);
   }
 
   // ---- dial ----
@@ -220,10 +222,15 @@ export function updateHUD(state, renderer) {
     if (hand) hand.style.transform = `rotate(${sweep - 135 + 180}deg)`;
   }
   setText('dial-icon', state.phase === 'day' ? '☀' : '☾');
-  setText('dial-label', `${state.phase === 'day' ? 'DAY' : 'NIGHT'} ${Math.min(state.day, 12)} OF 12`);
   const tonight = NIGHTS[Math.min(state.day, 12) - 1];
+  // The Ember Eclipse, drawn on the dial itself: a dark disc slides over
+  // the moon for the whole of night 10.
+  const disc = $('dial-eclipse');
+  if (disc) disc.style.display = state.phase === 'night' && tonight.eclipse ? 'block' : 'none';
+  setText('dial-label', `${state.phase === 'day' ? 'DAY' : 'NIGHT'} ${Math.min(state.day, 12)} OF 12`);
   setText('dial-sub', state.phase === 'night' && state.lord
     ? `${LORDS[state.lord.type].name} WALKS`
+    : tonight.eclipse ? (state.phase === 'night' ? 'ECLIPSE' : 'ECLIPSE TONIGHT')
     : state.phase === 'night' ? WEATHER[tonight.weather].name
     : tonight.lord ? `${LORDS[tonight.lord].name} TONIGHT` : WEATHER[tonight.weather].name);
 
@@ -294,7 +301,7 @@ export function updateHUD(state, renderer) {
     const g = gradeFor(state);
     setText('win-ledger',
       `NIGHTS ${state.nightsSurvived} OF 12 · GRADE ${g.grade} · BEACON STAGE ${state.beacon.stage} OF 5\n` +
-      `FEATS ${state.feats.length} OF 24 · BOONS ${state.boons.length} OF 18 · GATHERED ${state.gathered} · BUILT ${state.builtCount}\n` +
+      `FEATS ${state.feats.length} OF ${FEATS.length} · BOONS ${state.boons.length} OF 18 · GATHERED ${state.gathered} · BUILT ${state.builtCount}\n` +
       `CREATURES DRIVEN OFF ${state.creaturesDrivenOff} · SLAIN ${state.creaturesSlain} · LORDS ANSWERED ${state.lordsAnswered} OF 4\n` +
       `SCORE ${state.score.toLocaleString('en-US')}`);
   } else $('screen-win').style.display = 'none';
@@ -326,10 +333,11 @@ function updateIntent(state) {
     for (const c of state.creatures) {
       if (!best[c.type] || (rank[c.state] ?? 2) < (rank[best[c.type].state] ?? 2)) best[c.type] = c;
     }
-    const lines = Object.values(best).slice(0, 5).map((c) => {
+    const lines = Object.values(best).slice(0, eclipseNow(state) ? 4 : 5).map((c) => {
       const cfg = CREATURES[c.type];
       return `${cfg.plural}: ${cfg.intent[c.state] || cfg.intent.prowl || ''}`;
     });
+    if (eclipseNow(state)) lines.unshift('THE EMBER ECLIPSE — THE PACK RUNS ×1.5 FAST');
     setText('intent-lines', lines.join('\n') || 'NOTHING STIRS — YET');
     setText('intent-answer', f.lord ? `${f.lord.name} WALKS TONIGHT — ${f.lord.answerLine}` : '');
   }
@@ -341,10 +349,11 @@ function updateForecast(state) {
   const n = (c, s, pl) => (c === 1 ? `1 ${s}` : `${c} ${pl}`);
   const parts = Object.entries(f.counts).filter(([, c]) => c > 0)
     .map(([t, c]) => n(c, CREATURES[t].name, CREATURES[t].plural)).join(' · ');
-  setText('forecast-title', `TONIGHT — NIGHT ${f.night} OF 12 · ${f.weather}`);
+  setText('forecast-title', `TONIGHT — NIGHT ${f.night} OF 12 · ${f.eclipse ? 'ECLIPSE' : f.weather}`);
   setText('forecast-lines',
     `COMING: ${parts || 'NOTHING — A QUIET NIGHT'}\n` +
     `THREAT ${f.total + (f.lord ? 5 : 0)} · FIRE NEEDS ${f.needWood} WOOD (${f.needSeconds}S) — YOU HAVE ${packCount(state, 'wood')}` +
+    (f.eclipse ? `\n${ECLIPSE.banner}` : '') +
     (f.lord ? `\n${f.lord.name} WALKS — ${f.lord.answerLine}` : ''));
   setText('forecast-foot', `DUSK IN ${fmtTime(phaseSecondsLeft(state))} · BUILD THE ANSWER BEFORE THE NIGHT THAT ASKS FOR IT`);
 }
@@ -408,8 +417,8 @@ function campLines(state) {
     `RING: ${ring} · SPIKES ${state.spikes ? state.spikes.uses : 0} · SALT ${state.saltCircle ? 'POURED' : '—'}`,
     `STRUCTURES: ${state.structures.length} OF 20 RAISED`,
     `PACK: ${packKinds(state)} OF 18 MATERIALS HELD`,
-    `TONIGHT: NIGHT ${f.night} · ${f.weather} · THREAT ${f.total + (f.lord ? 5 : 0)}`,
-    f.lord ? `${f.lord.name} — ${f.lord.answerLine}` : 'NO LORD TONIGHT',
+    `TONIGHT: NIGHT ${f.night} · ${f.eclipse ? 'ECLIPSE' : f.weather} · THREAT ${f.total + (f.lord ? 5 : 0)}`,
+    f.eclipse ? ECLIPSE.banner : f.lord ? `${f.lord.name} — ${f.lord.answerLine}` : 'NO LORD TONIGHT',
   ].join('\n');
 }
 
@@ -424,7 +433,7 @@ function buildCampaign(state) {
   let nights = '';
   NIGHTS.forEach((n, i) => {
     const cls = i + 1 <= state.nightsSurvived ? 'done' : (state.phase === 'night' && state.day === i + 1 ? 'now' : '');
-    nights += `<div class="night-row ${cls}"><span>NIGHT ${i + 1}${n.lord ? ` <span class="lord-tag">${LORDS[n.lord].name}</span>` : ''}</span><span>${WEATHER[n.weather].name} · THREAT ${nightThreat(n)}</span></div>`;
+    nights += `<div class="night-row ${cls}"><span>NIGHT ${i + 1}${n.lord ? ` <span class="lord-tag">${LORDS[n.lord].name}</span>` : ''}</span><span>${n.eclipse ? 'ECLIPSE' : WEATHER[n.weather].name} · THREAT ${nightThreat(n)}</span></div>`;
   });
   let lords = '';
   for (const [id, cfg] of Object.entries(LORDS)) {
@@ -452,7 +461,7 @@ function buildCampaign(state) {
     `<div class="camp-col"><div class="cat-name">THE TWELVE NIGHTS</div>${nights}</div>` +
     `<div class="camp-col"><div class="cat-name">NIGHT LORDS — AND THEIR ANSWERS</div>${lords}` +
     `<div class="cat-name">CAMPAIGN GRADE</div><div style="display:flex;gap:12px;align-items:center"><span id="grade-big">${g.grade}</span><span style="font-size:11.5px;line-height:1.5">NEXT: ${g.next}<br>BEACON STAGE ${state.beacon.stage} OF 5 · ${'●'.repeat(state.beacon.stage)}${'○'.repeat(5 - state.beacon.stage)}</span></div>` +
-    `<div class="cat-name">FEATS — ${state.feats.length} OF 24</div><div class="feat-grid">${feats}</div></div>` +
+    `<div class="cat-name">FEATS — ${state.feats.length} OF ${FEATS.length}</div><div class="feat-grid">${feats}</div></div>` +
     `<div class="camp-col"><div class="cat-name">DAWN BOONS — ${state.boons.length} OF 18 KEPT</div><div>${boons}</div>` +
     `<div class="cat-name">THE EIGHT ZONES — ONE ISLAND</div><div id="zone-wheel">${tags}<div class="zone-tag center" style="left:126px;top:118px">ASHFALL<br>CRATER</div><div class="zone-tag" style="left:126px;top:232px;width:200px">THE SHORELINE — ALL ROUND THE RIM</div></div>` +
     `<div class="cat-name">THE LEDGER</div><div id="campaign-stats">${stats}</div></div>`);
@@ -491,7 +500,7 @@ function updateLabels(state, renderer) {
     el.style.top = `${s.y}px`;
     const cfg = CREATURES[c.type];
     const hot = ['charge', 'dive', 'steal', 'slam'].includes(c.state);
-    el.textContent = `${cfg.name} · ${cfg.speed.toFixed(1)} M/S${hot ? ` · ${c.state.toUpperCase()}!` : ''}`;
+    el.textContent = `${cfg.name} · ${(cfg.speed * packSpeedMult(state)).toFixed(1)} M/S${hot ? ` · ${c.state.toUpperCase()}!` : ''}`;
     el.classList.toggle('danger', hot);
   });
   for (let i = sorted.length; i < labelPool.length; i++) labelPool[i].style.display = 'none';
